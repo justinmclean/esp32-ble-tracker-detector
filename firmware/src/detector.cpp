@@ -15,8 +15,8 @@
 //   - Chipolo: service 0xFE33.
 // A tracker someone slipped into your bag goes where you go. The detector notes, minute by
 // minute, which trackers it hears. One heard in most minutes for 10 minutes or more is
-// "with you". Carry the CoreS3 with you (it has a battery): a tracker in a cafe drops away
-// when you leave; one in your bag doesn't.
+// "with you". Carry the CoreS3 with you (on a battery base or a power bank): a tracker in
+// a cafe drops away when you leave; one in your bag doesn't.
 // Tap a tracker to follow it: its signal strength, with Warmer and Colder.
 //
 // What it can't do: tell your own tracker from someone else's (an Apple tracker near its

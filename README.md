@@ -20,7 +20,8 @@ passively and sends nothing.
 - **What stays with you.** Each minute the CoreS3 notes which trackers it heard. One heard
   in at least 70% of the minutes over 10 minutes or more is **with you**. The CoreS3 shows
   it in red.
-- **Carry it.** The CoreS3 has a battery. Put it in your bag and go about your day. A
+- **Carry it.** Run the CoreS3 on a battery base or a USB power bank (the CoreS3 SE has no
+  battery built in), put it in your bag and go about your day. A
   tracker in a cafe or on a passing bus drops away when you move on; one in your bag
   doesn't. Sitting still, everything nearby that doesn't move (a tracker on a desk, a Mac)
   ends up with you too, so the verdict only means something once you have moved.
