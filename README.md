@@ -42,8 +42,6 @@ is passing and blue is yours. **Up** and **Down** page through the list, six at 
 - **Follow a SmartTag for long.** SmartTags change their address every 15 minutes, so one
   starts again as a new tracker. Google tags do too, unless they are away from their owner.
   AirTags away from their owner keep their address for a day, and Tiles never change it.
-- **Hear trackers that are off or out of battery.** Some cheap trackers also advertise in
-  ways not listed above.
 
 ## Privacy
 
