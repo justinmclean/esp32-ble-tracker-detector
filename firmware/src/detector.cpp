@@ -2,7 +2,7 @@
 // SmartTags, Tiles, Google Find My Device tags, Chipolos) that stay with you, then helps you
 // walk to one. It only listens: it scans passively and sends nothing.
 //
-// Trackers advertise over Bluetooth Low Energy several times a second so that phones nearby
+// Trackers advertise over Bluetooth Low Energy every few seconds so that phones nearby
 // can report where they are. Each maker's adverts have a fixed shape:
 //   - Apple Find My: maker data 0x004C, type 0x12. A long advert (0x19 bytes) means the
 //     tracker is away from its owner; a short one means the owner's phone is close by.
@@ -20,12 +20,12 @@
 // Tap a tracker to follow it: its signal strength, with Warmer and Colder.
 //
 // What it can't do: tell your own tracker from someone else's (an Apple tracker near its
-// owner sends the short advert and is ignored, others can't be told apart), or follow a
-// SmartTag for long, as it changes its address every 15 minutes.
+// owner sends the short advert and is ignored, others can't be told apart), or always follow
+// a tracker that changes its address. It tries: see trackers.h.
 //
 // Yours: tap a tracker, then Mine. It is left out of "with you" and shown in blue, and kept
-// across restarts (up to 32). Tiles keep their address, so this holds; trackers that change
-// address come back as new ones.
+// across restarts (up to 32). After a restart, ones that have changed address since come back
+// as new ones.
 //
 // Privacy: addresses are scrambled with a random number picked on first start and kept in
 // flash, so trackers marked as yours are known again after a restart. Only the scrambled
@@ -38,18 +38,12 @@
 #include "esp_random.h"
 #include <Preferences.h>
 #include <utility>
-
-static const int WITH_YOU_MIN = 10;               // minutes heard over, before "with you"
-static const float WITH_YOU_SHARE = 0.7f;         // share of those minutes it was heard in
-static const int FORGET_MIN = 30;                 // not heard for 30 minutes: gone
-static uint32_t minuteMs = 60000;                 // "fast": 5000
+#include "trackers.h"
 
 // ---- listening ---------------------------------------------------------------------------
-enum Kind : uint8_t { AIRTAG, FINDMY, AIRPODS, APPLE, SMARTTAG, TILE, GOOGLE, CHIPOLO };
 static const char *KIND[] = {"AirTag", "Find My tag", "AirPods", "Apple device",
                              "SmartTag", "Tile", "Google tag", "Chipolo"};
 
-struct Advert { uint32_t key; int8_t rssi; Kind kind; bool away; };
 static QueueHandle_t adverts;
 static uint32_t salt;
 static volatile uint32_t heard, dropped;
@@ -100,6 +94,26 @@ static bool classify(const uint8_t *p, int len, Kind &kind, bool &away) {
   return false;
 }
 
+// Scrambled versions of which parts an advert has, and of what is in it.
+static void summarise(const uint8_t *p, int len, Kind kind, uint32_t &shape, uint32_t &content) {
+  shape = content = 2166136261u ^ salt;
+  content = fnv(content, p, len);
+  for (int i = 0; i + 1 < len;) {
+    int n = p[i];
+    if (n == 0 || i + 1 + n > len) break;
+    shape = fnv(shape, p + i, 2);                 // length and type
+    uint8_t type = p[i + 1];
+    const uint8_t *d = p + i + 2;
+    if (type == 0xFF && n >= 4) shape = fnv(shape, d, 3);     // maker and message type
+    if (type == 0x16 && n >= 3) shape = fnv(shape, d, 2);     // service
+    // A SmartTag's ID, which can outlast its address, is part of what it sends. The rest
+    // of it changes every 15 minutes.
+    if (kind == SMARTTAG && type == 0x16 && n >= 15 && d[0] == 0x5A && d[1] == 0xFD)
+      content = fnv(2166136261u ^ salt, d + 6, 8);
+    i += 1 + n;
+  }
+}
+
 class Scanned : public NimBLEScanCallbacks {
   void onResult(const NimBLEAdvertisedDevice *a) override {
     heard = heard + 1;
@@ -107,6 +121,8 @@ class Scanned : public NimBLEScanCallbacks {
     Advert x;
     if (!classify(p.data(), p.size(), x.kind, x.away)) return;
     x.key = fnv(2166136261u ^ salt, a->getAddress().getVal(), 6);
+    summarise(p.data(), p.size(), x.kind, x.shape, x.content);
+    x.ms = millis();
     x.rssi = a->getRSSI();
     if (xQueueSend(adverts, &x, 0) != pdTRUE) dropped = dropped + 1;
   }
@@ -116,21 +132,7 @@ class Scanned : public NimBLEScanCallbacks {
 } scanned;
 
 // ---- trackers ----------------------------------------------------------------------------
-enum Verdict { NEW, PASSING, WITH_YOU };
 static const char *VERDICT[] = {"new", "passing", "with you"};
-
-struct Tracker {
-  uint32_t key, id, first, last;                  // first, last: ms
-  uint64_t minutes;                               // bit 0: heard this minute, bit 1: the one before...
-  int8_t rssi;                                    // smoothed
-  Kind kind;
-  bool away, mine;
-  Verdict verdict;
-};
-enum { MAXTRK = 120 };
-static Tracker trk[MAXTRK];
-static int nTrk;
-static uint32_t nextId = 1;
 
 // Trackers marked as yours: their scrambled addresses, kept in flash.
 enum { MAXMINE = 32 };
@@ -153,56 +155,6 @@ static void setMine(Tracker &t, bool on) {
   }
   t.mine = on;
   prefs.putBytes("mine", mine, nMine * sizeof mine[0]);
-}
-
-static void add(const Advert &x, uint32_t now) {
-  Tracker *t = nullptr;
-  for (int i = 0; i < nTrk; i++)
-    if (trk[i].key == x.key) { t = &trk[i]; break; }
-  if (!t) {
-    int i = nTrk;
-    if (nTrk == MAXTRK) {                         // full: the one heard longest ago goes
-      i = 0;
-      for (int j = 1; j < nTrk; j++) if (trk[j].last < trk[i].last) i = j;
-    } else nTrk++;
-    t = &trk[i];
-    *t = {};
-    t->key = x.key;
-    t->id = nextId++;
-    t->first = now;
-    t->rssi = x.rssi;
-    t->mine = isMine(x.key);
-  }
-  t->kind = x.kind;
-  t->away = x.away;
-  t->last = now;
-  t->minutes |= 1;
-  t->rssi = (3 * t->rssi + x.rssi) / 4;
-}
-
-static int minutesOver(const Tracker &t, uint32_t now) {
-  int m = (now - t.first) / minuteMs + 1;
-  return m > 64 ? 64 : m;
-}
-
-static int minutesHeard(const Tracker &t, uint32_t now) {
-  int m = minutesOver(t, now);
-  uint64_t mask = m >= 64 ? ~0ull : (1ull << m) - 1;
-  return __builtin_popcountll(t.minutes & mask);
-}
-
-// Once a minute: shift the record along, judge, and forget the ones long gone.
-static void newMinute(uint32_t now) {
-  int j = 0;
-  for (int i = 0; i < nTrk; i++) {
-    Tracker &t = trk[i];
-    if (now - t.last > FORGET_MIN * minuteMs) continue;
-    int over = minutesOver(t, now), got = minutesHeard(t, now);
-    t.verdict = over < WITH_YOU_MIN ? NEW : got >= WITH_YOU_SHARE * over ? WITH_YOU : PASSING;
-    t.minutes <<= 1;
-    trk[j++] = t;
-  }
-  nTrk = j;
 }
 
 static void name(const Tracker &t, char *out, int size) {
@@ -415,9 +367,9 @@ static void printTrackers(uint32_t now) {
     const Tracker &t = trk[shown[k]];
     char s[40];
     name(t, s, sizeof s);
-    Serial.printf("  %-18s %-8s %-5s %-5s %4d dBm  heard %2d of %2d min  %lu s ago\n", s, VERDICT[t.verdict],
+    Serial.printf("  %-18s %-8s %-5s %-5s %4d dBm  heard %2d of %2d min  %lu s ago, %d changes of address\n", s, VERDICT[t.verdict],
                   t.away ? "away" : "", t.mine ? "mine" : "", t.rssi, minutesHeard(t, now), minutesOver(t, now),
-                  (unsigned long)(now - t.last) / 1000);
+                  (unsigned long)(now - t.last) / 1000, t.changes);
   }
 }
 
@@ -460,6 +412,7 @@ void setup() {
   NimBLEScan *scan = NimBLEDevice::getScan();
   scan->setScanCallbacks(&scanned, true);         // every advert, not just the first
   scan->setActiveScan(false);                     // passive: never asks anything back
+  scan->setMaxResults(0);                         // or it reports old adverts again 10 s later
   scan->setInterval(100);
   scan->setWindow(100);
   scan->start(0, false, true);
@@ -467,13 +420,17 @@ void setup() {
 }
 
 void loop() {
-  uint32_t now = millis();
-  static uint32_t lastDraw, lastLog, lastMinute;
+  static uint32_t lastDraw, lastLog, lastMinute, lastFollow;
   Advert x;
-  while (xQueueReceive(adverts, &x, 0)) add(x, now);
+  while (xQueueReceive(adverts, &x, 0)) add(x, millis());
+  uint32_t now = millis();                        // after the adverts, so none is later
   if (now - lastMinute >= minuteMs) {
     lastMinute = now;
     newMinute(now);
+  }
+  if (now - lastFollow >= 500) {
+    lastFollow = now;
+    while (followChanges(now)) {}
   }
   Tracker *t = following ? findId(following) : nullptr;
   if (following && !t) showList();                // forgotten: back to the list
